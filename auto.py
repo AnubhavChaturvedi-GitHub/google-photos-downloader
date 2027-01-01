@@ -52,6 +52,7 @@ class AdvancedPhotoDownloader:
         self.sheet_path = Path(sheet_path)
         self.download_folder = Path(download_folder)
         self.max_workers = max_workers
+        self.stop_event = threading.Event()
         self.progress_callback = progress_callback
         self.session = requests.Session()
         self.session.headers.update({
@@ -66,6 +67,10 @@ class AdvancedPhotoDownloader:
         self.successful_downloads = 0
         self.failed_downloads = 0
         
+    def stop(self):
+        """Stop the run: waiting photos are not started, half-written files are removed"""
+        self.stop_event.set()
+
     def load_sheet_data(self) -> pd.DataFrame:
         """
         Load data from Google Sheet (CSV/Excel file)
@@ -209,6 +214,9 @@ class AdvancedPhotoDownloader:
         Returns:
             Tuple of (success, message)
         """
+        if self.stop_event.is_set():
+            return False, f"Stopped: {task.name}"
+
         try:
             # Check if file already exists
             if task.file_path.exists():
@@ -249,10 +257,17 @@ class AdvancedPhotoDownloader:
             
             with open(task.file_path, 'wb') as f:
                 for chunk in response.iter_content(chunk_size=8192):
+                    if self.stop_event.is_set():
+                        break
                     if chunk:
                         f.write(chunk)
                         downloaded_size += len(chunk)
             
+            if self.stop_event.is_set():
+                response.close()
+                task.file_path.unlink(missing_ok=True)
+                return False, f"Stopped: {task.name}"
+
             # Verify download
             if task.file_path.exists() and task.file_path.stat().st_size > 0:
                 logger.info(f"Successfully downloaded: {task.name} ({downloaded_size} bytes)")
@@ -428,6 +443,7 @@ class PhotoDownloaderGUI:
         self.sheet_path_var = tk.StringVar()
         self.download_folder_var = tk.StringVar(value="downloaded_photos")
         self.max_workers_var = tk.IntVar(value=3)
+        self.downloader = None
         self.is_downloading = False
         
         # Initialize logger
@@ -630,7 +646,7 @@ class PhotoDownloaderGUI:
             self.log_message("Initializing downloader...")
             
             # Create downloader
-            downloader = AdvancedPhotoDownloader(
+            downloader = self.downloader = AdvancedPhotoDownloader(
                 sheet_path=self.sheet_path_var.get(),
                 download_folder=self.download_folder_var.get(),
                 max_workers=self.max_workers_var.get(),
@@ -639,6 +655,9 @@ class PhotoDownloaderGUI:
             
             self.log_message(f"Starting downloads with {self.max_workers_var.get()} workers...")
             
+            if not self.is_downloading:     # Stop was pressed while the sheet was opening
+                downloader.stop()
+
             # Start downloads
             results = downloader.download_all_photos()
             
@@ -655,6 +674,7 @@ class PhotoDownloaderGUI:
     
     def download_completed(self, results, report_path):
         """Handle download completion"""
+        stopped = not self.is_downloading
         self.is_downloading = False
         self.start_button.config(state=tk.NORMAL)
         self.stop_button.config(state=tk.DISABLED)
@@ -664,8 +684,8 @@ class PhotoDownloaderGUI:
         failed = results['failed']
         success_rate = (successful / total * 100) if total > 0 else 0
         
-        self.progress_var.set(f"Completed: {successful}/{total} successful ({success_rate:.1f}%)")
-        self.status_var.set("Download completed!")
+        self.progress_var.set(f"{'Stopped' if stopped else 'Completed'}: {successful}/{total} successful ({success_rate:.1f}%)")
+        self.status_var.set("Download stopped by user" if stopped else "Download completed!")
         
         self.log_message("=" * 50)
         self.log_message("DOWNLOAD SUMMARY")
@@ -677,6 +697,9 @@ class PhotoDownloaderGUI:
         self.log_message(f"Photos saved in: {self.download_folder_var.get()}")
         if report_path:
             self.log_message(f"Report saved: {report_path}")
+        
+        if stopped:
+            return
         
         # Show completion message
         messagebox.showinfo("Download Complete", 
@@ -700,13 +723,13 @@ class PhotoDownloaderGUI:
     def stop_download(self):
         """Stop the download process"""
         if self.is_downloading:
-            # Note: This is a simple implementation. 
-            # For a more robust solution, you'd need to implement proper thread cancellation
+            # The start button comes back in download_completed, when the workers have really ended
             self.is_downloading = False
-            self.start_button.config(state=tk.NORMAL)
+            if self.downloader:
+                self.downloader.stop()
             self.stop_button.config(state=tk.DISABLED)
-            self.status_var.set("Download stopped by user")
-            self.log_message("Download stopped by user")
+            self.status_var.set("Stopping...")
+            self.log_message("Stopping...")
 
 def main():
     """Main function to run the GUI application"""

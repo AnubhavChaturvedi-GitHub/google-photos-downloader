@@ -46,7 +46,6 @@ The first title must contain the word "name". The second must contain "url", "li
 - **Each file must be shared with "Anyone with the link".** A private file gives you a Google sign-in page, and it is saved as if it were the photo. Open a few files and look.
 - Give every row its own name. Two rows with the same name write to the same file.
 - Starting again downloads everything again. There is no memory of the last run.
-- The stop button does not stop downloads that are already running.
 - If Python says `No module named '_tkinter'`, your Python has no window support. With Homebrew: `brew install python-tk`.
 
 There is no licence file yet. If you want to use the code in your own work, please ask in an issue.
